@@ -62,13 +62,10 @@ must be installed with the deployment files; production Keycloak theme caches
 require a restart to load them. External OIDC providers in mode C own their
 sign-in appearance.
 
-The 0.4.0 candidate pins upstream Keycloak 26.8.1. Its remaining Guava
-CVE-2026-102554 has a temporary availability-risk exception for the exact
-reviewed image and Guava JAR, expiring on 2026-12-05 at 00:00 UTC. Reachability
-of untrusted Java deserialization has not been disproved. CI rejects expiry or
-scope drift; the deadline applies even if the next release is delayed. The
-older MSSQL JDBC exception has been removed. See
-[temporary Keycloak risk acceptance](../operations/upgrades.md#temporary-keycloak-risk-acceptance).
+The bundle builds Keycloak from a pinned 26.8.2-5 upstream digest with a
+checksum-verified Guava 33.7.2-jre replacement for CVE-2026-102554. Compose
+uses the local build and CI scans it without the expired 0.4.0 waiver. See
+[the bundled Keycloak upgrade](../operations/upgrades.md#bundled-keycloak-security-refresh).
 
 | Variable | Purpose | Default |
 |---|---|---|
@@ -193,7 +190,9 @@ nor bootstrap credentials. External-IdP `--no-keycloak` operations need neither.
 Provisioning authority is restricted to `/precis-application-users` through
 Keycloak FGAP V2, without `manage-users` or client administration. Only the two
 owned FGAP definitions are supported; competing policies disable provisioning and
-require operator review. Never enroll Keycloak administrators/service accounts,
+require operator review. On Keycloak 26.8.2 the reconcile assigns the built-in
+`kc-admin-api` scope to the provisioner for the realm's Admin REST API audience.
+This scope grants no application access. Never enroll Keycloak administrators/service accounts,
 add subgroups or role grants to this group, or promote an enrolled account to
 Keycloak administration without first removing its membership. The credential
 can reset or alter any enrolled Précis account, including Précis application admins.

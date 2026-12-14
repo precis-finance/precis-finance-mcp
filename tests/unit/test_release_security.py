@@ -1,55 +1,59 @@
 # SPDX-License-Identifier: Elastic-2.0
 # Copyright (c) 2026 Sergio Naval Marimont
-"""The temporary release waiver must fail closed outside its accepted scope."""
-from copy import deepcopy
-from datetime import date
+"""Release security checks must cover the image that the bundle runs."""
 
-import pytest
+from pathlib import Path
 
-from deploy.check_keycloak_waiver import (
-    ACCEPTED_IMAGE, GUAVA_PATH, GUAVA_PURL, validate_waiver,
-)
+import yaml
 
 
-@pytest.fixture
-def waiver():
-    return {"vulnerabilities": [{
-        "id": "CVE-2026-102554", "paths": [GUAVA_PATH], "purls": [GUAVA_PURL],
-        "expired_at": "2026-12-05T00:00:00Z", "statement": "Accepted temporary risk",
-    }]}
+ROOT = Path(__file__).resolve().parents[2]
+KEYCLOAK_CONTEXT = ROOT / "deploy" / "keycloak"
 
 
-def test_reviewed_image_allowed_before_deadline(waiver):
-    validate_waiver(ACCEPTED_IMAGE, ACCEPTED_IMAGE, waiver, date(2026, 12, 4))
+def test_bundled_keycloak_uses_checked_in_patch():
+    compose_paths = [ROOT / "deploy" / "docker-compose.yml"]
+    commercial_compose = ROOT / "docker-compose.yml"
+    if commercial_compose.exists():
+        compose_paths.append(commercial_compose)
+
+    images = set()
+    for compose_path in compose_paths:
+        keycloak = yaml.safe_load(compose_path.read_text())["services"]["keycloak"]
+        assert keycloak["pull_policy"] == "build"
+        assert keycloak["build"].keys() == {"context"}
+        assert (compose_path.parent / keycloak["build"]["context"]).resolve() == KEYCLOAK_CONTEXT
+        images.add(keycloak["image"])
+
+    assert len(images) == 1
+    assert (KEYCLOAK_CONTEXT / "Dockerfile").is_file()
 
 
-@pytest.mark.parametrize("today", [date(2026, 12, 5), date(2026, 12, 6)])
-def test_deadline_is_exclusive_even_if_next_release_slips(waiver, today):
-    with pytest.raises(ValueError, match="expired"):
-        validate_waiver(ACCEPTED_IMAGE, ACCEPTED_IMAGE, waiver, today)
+def test_release_scans_patched_keycloak_without_waiver():
+    workflow = ROOT / "deploy" / "ci" / "ci.yml"
+    if not workflow.exists():
+        workflow = ROOT / ".github" / "workflows" / "ci.yml"
+
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["keycloak-scan"]["steps"]
+    scan = next(step for step in steps if "trivy-action" in step.get("uses", ""))["with"]
+    assert scan["severity"] == "HIGH,CRITICAL"
+    assert str(scan["exit-code"]) == "1"
+    assert "trivyignores" not in scan
+    assert "skip-files" not in scan
+    assert any(step.get("run") == f"docker build -t {scan['image-ref']} deploy/keycloak"
+               for step in steps)
+    assert not (ROOT / "deploy" / ".trivyignore-keycloak.yaml").exists()
 
 
-def test_other_image_digest_cannot_inherit_waiver(waiver):
-    with pytest.raises(ValueError, match="digest"):
-        validate_waiver(ACCEPTED_IMAGE[:-1] + "0", ACCEPTED_IMAGE, waiver, date(2026, 11, 5))
+def test_open_bundle_reconciles_using_checkout_code_in_pull_mode():
+    compose_path = ROOT / "deploy" / "docker-compose.yml"
+    reconcile = yaml.safe_load(compose_path.read_text())["services"]["keycloak-realm-apply"]
+    mounted_files = {}
+    for mount in reconcile["volumes"]:
+        source, target, mode = mount.rsplit(":", 2)
+        assert mode == "ro"
+        mounted_files[target] = (compose_path.parent / source).resolve()
 
-
-@pytest.mark.parametrize("field,value", [
-    ("id", "CVE-2099-0001"), ("paths", []), ("purls", []),
-    ("expired_at", "2027-01-01T00:00:00Z"), ("statement", ""),
-])
-def test_other_cve_broader_scope_or_extended_date_rejected(waiver, field, value):
-    waiver["vulnerabilities"][0][field] = value
-    with pytest.raises(ValueError):
-        validate_waiver(ACCEPTED_IMAGE, ACCEPTED_IMAGE, waiver, date(2026, 11, 5))
-
-
-def test_additional_rule_cannot_be_hidden_in_keycloak_scan(waiver):
-    waiver["vulnerabilities"].append(deepcopy(waiver["vulnerabilities"][0]))
-    with pytest.raises(ValueError):
-        validate_waiver(ACCEPTED_IMAGE, ACCEPTED_IMAGE, waiver, date(2026, 11, 5))
-
-
-def test_deployment_digest_cannot_drift_from_ci_scan(waiver):
-    with pytest.raises(ValueError, match="digest"):
-        validate_waiver(ACCEPTED_IMAGE, ACCEPTED_IMAGE[:-1] + "0", waiver, date(2026, 11, 5))
+    assert reconcile["command"] == ["python", "deploy/keycloak/reconcile.py"]
+    assert mounted_files["/app/deploy/keycloak/reconcile.py"] == KEYCLOAK_CONTEXT / "reconcile.py"
+    assert mounted_files["/app/precis_mcp/keycloak_operator.py"] == ROOT / "precis_mcp" / "keycloak_operator.py"

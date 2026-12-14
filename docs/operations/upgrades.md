@@ -24,6 +24,33 @@ Deploy a published release or build from your chosen source revision.
 
 ## Multi-user bundle
 
+### Bundled Keycloak security refresh
+
+If your selected revision includes `deploy/keycloak/Dockerfile`, Compose builds
+the bundled Keycloak image locally from its pinned upstream base and verifies
+the replacement Guava JAR against its checksum. The application image can still
+be pulled from GHCR. The realm one-shot loads its reconciliation code from the
+same checkout as the Keycloak Dockerfile. On an existing bundled-Keycloak installation, back up
+PostgreSQL (including Keycloak). Block public access to the realm's
+`/auth/realms/<realm>/clients-registrations/` routes and the `/register` proxy
+route before starting the upgraded server. Keep that ingress block in place
+until the realm reconcile succeeds. The existing realm may lack the scope
+allowlist that protects the new Admin API scope. Update the deployment files
+and build the patched image before starting the updated Keycloak service.
+
+```sh
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env build keycloak
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d keycloak
+docker compose -f deploy/docker-compose.yml --env-file deploy/.env run --rm keycloak-realm-apply
+```
+
+Restore public registration if you use it, then verify registration, sign-in
+and token refresh with your configured clients. When using
+SAML brokering, check your identity provider against the new bearer
+confirmation and proxy restriction requirements in the
+[Keycloak upgrade notes](https://www.keycloak.org/docs/26.8.2/upgrading/#_migrating_to_26_8_2).
+External OIDC installs use their own identity provider and skip the Keycloak build.
+
 ### Upgrade to 0.4.0: Databricks and live Excel formulas
 
 Update to the matching release files and application image. Apply pending open
@@ -142,9 +169,9 @@ rebuild Caddy from the updated Dockerfile before starting the stack:
 mcp_compose build caddy
 ```
 
-Skip this build for external ingress. Current source pins Go 1.26.10 because
-the builder image's bundled toolchain alone does not include the required
-security patches. Native Python installations need their host OS packages
+Skip this build for external ingress. The Caddy Dockerfile pins the Go
+toolchain separately to apply security updates as they are released.
+Native Python installations need their host OS packages
 and external ingress patched separately; installing a Python wheel does not
 update them.
 
@@ -220,7 +247,10 @@ uploads are disabled; exports/downloads remain enabled. See
    - *Rolling `main` / fork:* `git pull` on the deployment checkout, or
      `scripts/deploy-mcp.sh --build` from your workstation (it rsyncs the tree
      to the box and builds there).
-3. **Bring the stack up** (the rolling-`main` / build path; the pinned-release
+3. If this release updates an existing bundled Keycloak realm, apply the
+   [public registration hold](#bundled-keycloak-security-refresh) before
+   starting the upgraded service.
+4. **Bring the stack up** (the rolling-`main` / build path; the pinned-release
    path uses `up -d` without `--build`):
 
    ```bash
@@ -289,7 +319,7 @@ start the same pinned Valkey used by Compose, bound to loopback:
 ```sh
 docker run -d --name precis-mcp-valkey --restart unless-stopped \
   -p 127.0.0.1:6379:6379 \
-  valkey/valkey:7.2.15-alpine@sha256:f8c1a646f4b31ae4dc3980ff06723a20b533ea1123b9796d450d78ed53ad6d3e \
+  valkey/valkey:7.2.17-alpine@sha256:0fb712c464b1bc0182228ea27a0b17e72c6ee858ddf2bdfbc198a603f4782698 \
   valkey-server --maxmemory 256mb --maxmemory-policy noeviction --save "" --appendonly no
 ```
 
@@ -312,31 +342,32 @@ and reload your ingress as well if its artifact routes were absent.
 
 ## Pinned-release mode (pull instead of build)
 
-PostgreSQL is an APT-only layer over a digest-pinned upstream PostgreSQL 16
-Bookworm image. Compose 2.17+ builds it from the embedded Dockerfile, preserving
-the single-file quickstart and existing database volume. The layer changes only
-APT packages; PostgreSQL binaries and libc remain unchanged. Build it even when
-pulling the published application. The first APT commands disable retries to
-prevent the package-verification vulnerability while upgrading APT itself.
+Compose 2.17+ builds PostgreSQL from the embedded Dockerfile over a digest-pinned
+Bookworm image, preserving the single-file quickstart. The 16.16 build holds the
+server and client packages while applying Debian security updates, which can
+change libc. Build it even when pulling the published application and check
+[collation compatibility](#postgresql-collation-compatibility) when keeping an
+existing database volume.
 
 The steps above build the app image from the synced source — the right choice
 when you track rolling `main`. To run a **pinned, pre-built release** instead,
 set `PRECIS_MCP_TAG` to a published image version and bring the stack up
-*without* `--build`:
+*without* `--build`. Before starting an upgraded Keycloak service on an existing
+realm, follow the [public registration hold](#bundled-keycloak-security-refresh).
 
 ```bash
-PRECIS_MCP_TAG=0.4.0 docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull precis-mcp migrate
+PRECIS_MCP_TAG=0.4.1 docker compose -f deploy/docker-compose.yml --env-file deploy/.env pull precis-mcp migrate
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env build postgres
-PRECIS_MCP_TAG=0.4.0 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
+PRECIS_MCP_TAG=0.4.1 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
 ```
 
 This explicitly pulls `ghcr.io/precis-finance/precis-finance-mcp:<tag>`.
 Upgrading is then bumping
-`PRECIS_MCP_TAG` to a newer release and re-running `up -d`; the application
-does not need a source build. The
-bundled ClickHouse / Keycloak images are unaffected either way; they
-stay digest-pinned in the compose file. Still read `CHANGELOG.md` first, and
-back up (step 1) — a tag bump is an upgrade like any other.
+`PRECIS_MCP_TAG` to a newer release, syncing its Compose and deployment files,
+and re-running `up -d`. The app uses the published image, ClickHouse and
+Valkey use their digest pins, and Compose builds the configured PostgreSQL,
+Keycloak and Caddy services from the matching sources. Read `CHANGELOG.md`
+and back up before updating existing volumes.
 
 For 0.2.7, sync the matching Compose manifest as well as changing the app tag:
 the new manifest updates bundled Keycloak and switches ClickHouse to the
@@ -349,9 +380,9 @@ data and health check after it starts.
 Keeping PostgreSQL's major version unchanged does not guarantee compatible
 text ordering. Reusing a data volume across a Debian release, glibc or ICU
 change can leave indexes ordered under different rules from the running
-server. This applies to library downgrades as well as upgrades. Retain explicit
-OS and image digest pins, and check compatibility when changing them. The
-small APT-only patch layer does not itself replace libc or ICU.
+server. This applies to library downgrades as well as upgrades, including
+library updates installed in a local image layer. Retain explicit
+OS and image digest pins, and check compatibility when changing them.
 For native PostgreSQL installations, apply the same check after OS or
 collation-library updates.
 
@@ -421,20 +452,19 @@ the previous tag, rebuild, then restore the pre-upgrade bundle —
 
 ## Temporary Keycloak risk acceptance
 
-The reviewed upstream Keycloak 26.8.1 image retains Guava CVE-2026-102554.
-Maintainers accepted this availability risk until **December 5, 2026, 00:00 UTC**,
-independent of the next release date. The narrowly scoped CI exception applies
-only to the reviewed image digest and Guava JAR/PURL. CI rejects a changed image,
-a broader rule or an expired exception. Reachability of attacker-controlled Java
-serialization in this deployment has not been disproved. External OIDC does not
-run this container. Apply a fixed upstream image once available.
+The 0.4.0 Keycloak 26.8.1 image bundled Guava affected by CVE-2026-102554.
+The exception for that specific image and JAR expired on December 5, 2026.
+Use the [bundled Keycloak security refresh](#bundled-keycloak-security-refresh)
+for the patch and unwaived image scan.
 
 ## Dependency and image pinning
 
-What a sync ships is exactly what runs: Python dependencies install from a
-hashed lockfile (`requirements.lock`), and the upstream ClickHouse / Valkey /
-Keycloak images are digest-pinned (`tag@sha256:…`) in the compose files,
-so an upstream re-tag can't change your stack silently. The precis-mcp
+Python dependencies install from a
+hashed lockfile (`requirements.lock`), and the upstream ClickHouse and Valkey
+images are digest-pinned (`tag@sha256:…`) in the Compose files. The Keycloak
+Dockerfile pins its upstream digest and the checksum of its Guava patch.
+Local builds that install Debian or Alpine updates also depend on packages
+available from those repositories at build time. The precis-mcp
 application image follows the same principle — published to
 `ghcr.io/precis-finance/precis-finance-mcp` and selected by `PRECIS_MCP_TAG` (a release
 version by default, pinnable to a `@sha256:` digest), or built from the synced
@@ -442,16 +472,16 @@ source when you run `up --build`. The flip side is
 that base-image and dependency security fixes do **not** arrive by
 re-pulling — they arrive as pin bumps in sync commits. CI gates both Python
 lock sets with `pip-audit`, audits both frontend release-builder dependency sets
-including build tools (High/Critical gate), scans the application image, scans the exact
-ClickHouse / Valkey / Keycloak pins, and builds and scans patched PostgreSQL and Caddy
-proxy. If you maintain a fork, regenerate the lockfile with `make lock`, refresh
+including build tools (High/Critical gate), scans the application image and exact
+ClickHouse and Valkey pins, and builds and scans patched PostgreSQL, Keycloak
+and Caddy. If you maintain a fork, regenerate the lockfile with `make lock`, refresh
 image digests with `docker buildx imagetools inspect <tag>`, and rerun the same
 image scans on your own cadence.
 
 The Excel release builder and its npm gate both use `--omit=peer`, excluding the
 Office developer login/sideload CLI that webpack does not use. Ordinary local
-`npm ci` installs retain that tooling and its known Microsoft CLI MSAL/ZIP
-advisories; CI reports the full developer-install audit separately. No Node
+`npm ci` installs retain that tooling and advisories in its MSAL and tar
+dependencies. CI reports the full developer-install audit separately. No Node
 toolchain or Office CLI is copied into the application runtime image.
 
 ## Not an upgrade

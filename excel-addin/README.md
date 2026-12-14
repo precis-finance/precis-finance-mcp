@@ -42,12 +42,12 @@ applies **Format** again.
 Custom functions **and** the shared runtime are both supported on Excel on the web, so
 the entire inner loop runs in a browser against a `localhost` dev server.
 
-**Prerequisites:** Node 18+, a Microsoft 365 work/school (or consumer) account, and an
-Excel workbook saved on **OneDrive / SharePoint** (web sideloading injects the manifest
-into a cloud document — a blank in-browser sheet won't do).
+Use Node 24 to match the release builder. Web sideloading requires a
+Microsoft 365 account and an Excel workbook saved to OneDrive or SharePoint.
+The workbook loads the manifest.
 
 ```bash
-npm install
+npm ci
 npx office-addin-dev-certs install          # trust the localhost HTTPS cert in your browser
 npm run start -- web --document "<OneDrive-or-SharePoint Excel URL>"
 ```

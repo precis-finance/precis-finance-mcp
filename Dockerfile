@@ -14,9 +14,13 @@
 # postgresql-client-16 it serves links libpq5/glibc built for bookworm. A
 # trixie userland makes that dependency unsatisfiable. Keep the codename here in
 # lockstep with the PGDG suite below.
-FROM node:24.22.2-bookworm-slim@sha256:6042915a8b58012e6699f998ed96bca43ec9d8582447bdb68bc2445d0fafeb79 AS frontend-builder
+FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-builder
 
-# Patch npm's bundled dependencies as well as the Node/OS image.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+# Match the npm version used to audit the release dependency closures.
 RUN npm install --global npm@12.2.2
 
 FROM frontend-builder AS excel-addin-builder
@@ -42,15 +46,13 @@ RUN npm ci
 COPY ui/mcp-widgets ./
 RUN npm run build
 
-FROM python:3.12.16-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb064f8ee1fd42d02ebcd9d337
+FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 WORKDIR /app
 
-# Bootstrap the APT security fix before installing any other packages. Disabling
-# retries prevents CVE-2026-109518 during this upgrade with the older APT client.
-RUN apt-get -o Acquire::Retries=0 update \
-    && apt-get -o Acquire::Retries=0 install -y --no-install-recommends \
-       apt=2.6.2 libapt-pkg6.0=2.6.2 \
+# The pinned base already carries the APT fix for CVE-2026-109518.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # gcc is kept defensively for any dependency without a manylinux wheel on slim

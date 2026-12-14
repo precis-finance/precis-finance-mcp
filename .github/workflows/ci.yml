@@ -4,7 +4,7 @@
 # .github/workflows/ci.yml (GitHub Actions only runs workflows under
 # .github/workflows/). It is inert in the Précis monorepo, which has no Actions runner.
 #
-# Eight jobs:
+# Jobs:
 #   - boundary: the open import check (no `precis` import) — replaces the
 #     Précis monorepo's `lint-imports`, which degenerates once `precis` is absent. Pure
 #     stdlib AST scan, so it runs before any install.
@@ -17,10 +17,10 @@
 #     separately report Excel's full developer installation advisories.
 #   - image-scan: build the Docker image and trivy-scan it; fails on fixable
 #     HIGH/CRITICAL findings in the OS layer or site-packages.
-#   - sidecar-scan: scan the exact ClickHouse, Valkey, and Keycloak digest
-#     pins shipped in Compose.
+#   - sidecar-scan: scan the exact ClickHouse and Valkey digest pins in Compose.
+#   - keycloak-scan: build and scan the Guava-patched Keycloak image.
 #   - caddy-scan: build and scan the custom rate-limited Caddy image.
-#   - postgres-scan: build and scan the APT-only PostgreSQL patch layer.
+#   - postgres-scan: build and scan the bundled PostgreSQL OS security layer.
 name: ci
 
 on:
@@ -67,7 +67,7 @@ jobs:
         # though they ride a separate constraints file (see Dockerfile / Makefile
         # lock-extras). --no-deps audits the fully-pinned set as-is (the file
         # carries no hashes, so --require-hashes does not apply).
-        # Connector 4.7.0 accepts fixed OAuthlib 4.0.0; no CVE exception remains.
+        # Connector 4.7.0 accepts the patched OAuthlib pin.
         run: pip-audit --no-deps -r constraints-extras.txt
 
   npm-audit:
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: "24.22.2"
+          node-version: "24.24.0"
           cache: npm
           cache-dependency-path: ${{ matrix.directory }}/package-lock.json
       - name: Match patched builder npm
@@ -123,26 +123,13 @@ jobs:
       matrix:
         include:
           - name: clickhouse
-            image: clickhouse/clickhouse-server:26.3-alpine@sha256:13801d987af5b890e6843d9d72df6ee0ca9c664d56a5d8ccbe6065460f0eb20f
+            image: clickhouse/clickhouse-server:26.3.77.6-alpine@sha256:b2bb44184efbe5ccdbbf829df6d10d0a1c2a82b437da1ead8d54a94faa751c06
             skip_files: ""
-            trivyignores: ""
-          - name: keycloak
-            image: quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
-            skip_files: ""
-            trivyignores: deploy/.trivyignore-keycloak.yaml
           - name: valkey
-            image: valkey/valkey:7.2.15-alpine@sha256:f8c1a646f4b31ae4dc3980ff06723a20b533ea1123b9796d450d78ed53ad6d3e
+            image: valkey/valkey:7.2.17-alpine@sha256:0fb712c464b1bc0182228ea27a0b17e72c6ee858ddf2bdfbc198a603f4782698
             skip_files: ""
-            trivyignores: ""
     steps:
       - uses: actions/checkout@v6
-      - name: Validate temporary Guava waiver scope and deadline
-        if: matrix.name == 'keycloak'
-        env:
-          KEYCLOAK_IMAGE: ${{ matrix.image }}
-        run: |
-          docker compose --env-file /dev/null -f deploy/docker-compose.yml config --no-interpolate --format json > /tmp/waiver-compose.json
-          python deploy/check_keycloak_waiver.py --image "$KEYCLOAK_IMAGE" --compose-config /tmp/waiver-compose.json
       - name: Trivy scan ${{ matrix.name }} (fixable HIGH/CRITICAL gate)
         uses: aquasecurity/trivy-action@0.35.0
         with:
@@ -153,7 +140,22 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           skip-files: ${{ matrix.skip_files }}
-          trivyignores: ${{ matrix.trivyignores }}
+
+  keycloak-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the bundled Keycloak image
+        run: docker build -t precis-keycloak:scan deploy/keycloak
+      - name: Trivy scan Keycloak (fixable HIGH/CRITICAL gate)
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          version: v0.76.1
+          image-ref: precis-keycloak:scan
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
 
   caddy-scan:
     runs-on: ubuntu-latest
@@ -186,7 +188,7 @@ jobs:
           for key in ("image", "build", "pull_policy"):
               assert a["postgres"][key] == a["keycloak-db-init"][key] == b["postgres"][key]
           PYTHON
-      - name: Build the APT-patched PostgreSQL image
+      - name: Build the OS-patched PostgreSQL image
         env:
           MCP_DEV_KEY: ci-build-only-placeholder-not-a-credential
           ARTIFACT_SIGNING_KEY: ci-build-only-placeholder-not-a-credential
@@ -195,7 +197,7 @@ jobs:
         uses: aquasecurity/trivy-action@0.35.0
         with:
           version: v0.76.1
-          image-ref: precis-mcp-postgres:16-bookworm-apt-2.6.2
+          image-ref: precis-mcp-postgres:16.16-bookworm-security
           format: table
           exit-code: "1"
           severity: HIGH,CRITICAL

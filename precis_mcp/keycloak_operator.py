@@ -19,6 +19,9 @@ AdminRequest = Callable[..., Any]
 GROUP_NAME = "precis-application-users"
 POLICY_NAME = "precis-provisioner"
 PERMISSION_NAME = "precis-provision-app-members"
+ADMIN_API_SCOPE = "kc-admin-api"
+DCR_POLICY_TYPE = "org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy"
+DCR_SCOPE_POLICY = "allowed-client-templates"
 
 
 def provisioning_secret() -> str:
@@ -178,6 +181,88 @@ def enroll_application_user(admin: AdminRequest, username: str) -> None:
     admin("PUT", f"/users/{uid}/groups/{group['id']}")
 
 
+def reconcile_anonymous_dcr(admin: AdminRequest) -> None:
+    """Keep anonymous MCP registration compatible and exclude the Admin REST scope."""
+    policies = [
+        policy for policy in admin("GET", f"/components?type={DCR_POLICY_TYPE}")
+        if policy.get("subType") == "anonymous"
+    ]
+    scopes = {scope["name"]: scope["id"] for scope in admin("GET", "/client-scopes")}
+    retained_policy_id = None
+    if ADMIN_API_SCOPE in scopes:
+        reserved_id = scopes[ADMIN_API_SCOPE]
+        # A registration that omits its scope list inherits realm defaults.
+        # Remove the reserved scope from those defaults, not from any client.
+        for kind in ("default", "optional"):
+            path = f"/default-{kind}-client-scopes"
+            if any(scope["id"] == reserved_id for scope in admin("GET", path)):
+                admin("DELETE", f"{path}/{reserved_id}")
+
+        config = {
+            "allow-default-scopes": ["false"],
+            "allowed-client-scopes": sorted((scopes.keys() | {"openid"}) - {ADMIN_API_SCOPE}),
+        }
+        policy = next((p for p in policies if p.get("providerId") == DCR_SCOPE_POLICY), None)
+        if policy is None:
+            admin("POST", "/components", {
+                "name": "Allowed Client Scopes",
+                "providerId": DCR_SCOPE_POLICY,
+                "providerType": DCR_POLICY_TYPE,
+                "parentId": admin("GET", "")["id"],
+                "subType": "anonymous",
+                "config": config,
+            })
+        else:
+            retained_policy_id = policy["id"]
+            if policy.get("config") != config:
+                admin("PUT", f"/components/{retained_policy_id}", {**policy, "config": config})
+
+    # Older Keycloak lacks the Admin API scope. Preserve its registration policy.
+    for policy in policies:
+        if policy["id"] == retained_policy_id:
+            continue
+        if (
+            policy.get("providerId") in {"trusted-hosts", DCR_SCOPE_POLICY, "consent-required"}
+            or policy.get("name") in {"Trusted Hosts", "Allowed Client Scopes", "Consent Required"}
+        ):
+            admin("DELETE", f"/components/{policy['id']}")
+
+
+def _reconcile_provisioner_scopes(admin: AdminRequest, client_path: str) -> None:
+    # Keycloak 26.8.2 requires the built-in Admin REST scope and audience.
+    # Older releases do not have this scope and continue with no client scopes.
+    admin_scope = next(
+        (scope for scope in admin("GET", "/client-scopes") if scope["name"] == ADMIN_API_SCOPE),
+        None,
+    )
+    admin_scope_id = None
+    if admin_scope is not None:
+        admin_scope_id = admin_scope["id"]
+        scope_path = f"/client-scopes/{admin_scope_id}"
+        mappers = admin("GET", scope_path + "/protocol-mappers/models")
+        mappings = admin("GET", scope_path + "/scope-mappings")
+        if (
+            admin_scope.get("protocol") != "openid-connect"
+            or admin_scope.get("attributes", {}).get("include.in.token.scope") != "true"
+            or len(mappers) != 1
+            or mappers[0]["protocolMapper"] != "oidc-admin-api-audience-mapper"
+            or mappers[0].get("config", {}).get("access.token.claim") != "true"
+            or mappings.get("realmMappings")
+            or mappings.get("clientMappings")
+        ):
+            raise RuntimeError("Unexpected configuration of the Keycloak kc-admin-api scope")
+
+    default_scopes = f"{client_path}/default-client-scopes"
+    assigned = {scope["id"] for scope in admin("GET", default_scopes)}
+    for scope_id in sorted(assigned - {admin_scope_id}):
+        admin("DELETE", f"{default_scopes}/{scope_id}")
+    optional_scopes = f"{client_path}/optional-client-scopes"
+    for scope in admin("GET", optional_scopes):
+        admin("DELETE", f"{optional_scopes}/{scope['id']}")
+    if admin_scope_id is not None and admin_scope_id not in assigned:
+        admin("PUT", f"{default_scopes}/{admin_scope_id}")
+
+
 def reconcile_provisioner(admin: AdminRequest, secret: str) -> None:
     """Reconcile the owned FGAP V2 policy. Secret comes from stable operator storage.
 
@@ -226,11 +311,8 @@ def reconcile_provisioner(admin: AdminRequest, secret: str) -> None:
         admin("PUT", f"/clients/{clients[0]['id']}", desired)
     cid = _client(admin, client_name)["id"]
     cpath = f"/clients/{cid}"
-    # Remove inherited MCP scopes and identity/audience mappers, including
-    # optional assignments. Only an explicit client-role mapper is installed.
-    for kind in ("default", "optional"):
-        for scope in admin("GET", f"{cpath}/{kind}-client-scopes"):
-            admin("DELETE", f"{cpath}/{kind}-client-scopes/{scope['id']}")
+    _reconcile_provisioner_scopes(admin, cpath)
+    # Replace any direct claim mappers with the confined client-role mapper.
     for mapper in admin("GET", cpath + "/protocol-mappers/models"):
         admin("DELETE", cpath + "/protocol-mappers/models/" + mapper["id"])
     admin("POST", cpath + "/protocol-mappers/models", {

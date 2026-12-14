@@ -147,10 +147,11 @@ Verify end to end:
 
 ## The DCR and admin surfaces
 
-The bundled realm deliberately accepts **anonymous client registration**: the
-per-deploy reconcile removes Keycloak's anonymous-DCR-blocking policies
-(Trusted Hosts, Consent Required, Allowed Client Scopes) so that claude.ai and
-ChatGPT can self-register. Registering a client grants **no access to data**:
+The bundled realm accepts **anonymous client registration** so that claude.ai
+and ChatGPT can self-register. The realm reconcile removes Trusted Hosts and
+Consent Required. On Keycloak 26.8.2 it configures the client-scope policy to
+allow ordinary OIDC scopes and reserve `kc-admin-api` for trusted Admin API
+clients. Registering a client grants **no access to data**:
 a registered client still has to send a real user through your brokered
 sign-in, and that user must exist in Précis Finance MCP with a profile. Keycloak's
 remaining anonymous-registration limits (such as the max-clients cap) stay in

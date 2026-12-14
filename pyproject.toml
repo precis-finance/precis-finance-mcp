@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "precis-finance-mcp"
-version = "0.4.0"
+version = "0.4.1"
 description = "Read-only financial-data access over MCP — the open core of Précis (metric engine, semantic layer, ingestion, ClickHouse and Databricks analytical backends, MCP transport, OIDC auth)."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -95,17 +95,17 @@ sftp = ["paramiko>=3.2"]
 # default `ibis-framework[duckdb,postgres]` above; self-hosters opt in only to
 # the warehouse they actually have. The driver pins are Ibis's, not ours.
 mssql = ["ibis-framework[mssql]"]
-snowflake = ["ibis-framework[snowflake]", "snowflake-connector-python>=4.8.1,<5", "filelock>=4.2.1"]
+snowflake = ["ibis-framework[snowflake]", "snowflake-connector-python>=4.8.1,<5", "filelock>=4.3.0"]
 bigquery = ["ibis-framework[bigquery]"]
-databricks = ["ibis-framework[databricks]", "databricks-sql-connector>=4.7.0,<5", "oauthlib>=4.0.0,<5"]
+databricks = ["ibis-framework[databricks]", "databricks-sql-connector>=4.7.0,<5", "oauthlib>=4.0.1,<5"]
 # Native primary-client foundation; independent of the Ibis federation extra.
-databricks-primary = ["databricks-sql-connector==4.7.0", "databricks-sdk==0.156.0", "oauthlib>=4.0.0,<5"]
+databricks-primary = ["databricks-sql-connector==4.7.0", "databricks-sdk==0.156.0", "oauthlib>=4.0.1,<5"]
 
 # Opt-in telemetry — observability.py wraps every import in try/except and is
 # gated by PRECIS_TELEMETRY_ENABLED. Infra instrumentation only; the LLM
 # instrumentors (anthropic/langchain) are excluded — the open package runs no LLM.
 telemetry = [
-    "opentelemetry-api>=1.31",
+    "opentelemetry-api>=1.45.2",
     "opentelemetry-sdk>=1.31",
     "opentelemetry-exporter-otlp-proto-http>=1.31",
     "opentelemetry-instrumentation-asgi>=0.52b0",

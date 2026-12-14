@@ -9,6 +9,29 @@ New features, fixes and upgrade requirements for users of the
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-14
+
+### Security
+
+- **Bundled images.** Build Keycloak 26.8.2-5 with a checksum-verified Guava
+  33.7.2-jre patch for CVE-2026-102554. Its upstream base fixes OpenJDK
+  CVE-2026-114938. Refresh ClickHouse to 26.3.77.6, Valkey to 7.2.17 and
+  PostgreSQL to 16.16, and update the application, frontend builder and Caddy
+  dependencies. The release gate scans rebuilt Keycloak without a waiver.
+- **User provisioning.** Realm reconciliation assigns Keycloak 26.8.2's
+  required Admin REST API audience scope to the dedicated provisioner while
+  preserving its group-scoped permissions.
+- **Dependency locks.** Update the optional warehouse Python constraints, MCP
+  widgets and Excel build dependencies to address current advisories.
+
+### Upgrade required
+
+- Rebuild bundled Keycloak, PostgreSQL and Caddy where used. Preserve named
+  volumes and check existing PostgreSQL database collations after library
+  updates. When upgrading an existing bundled Keycloak realm, temporarily
+  block public client registration through realm reconciliation. See
+  [Upgrading](docs/operations/upgrades.md#bundled-keycloak-security-refresh).
+
 ## [0.4.0] - 2026-11-05
 
 This release adds **Databricks as a primary analytical backend** and **live

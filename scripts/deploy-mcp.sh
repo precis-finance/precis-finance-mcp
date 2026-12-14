@@ -427,7 +427,7 @@ if [ -n "$DATA_MODE" ] && [ "$DATA_MODE" != databricks ]; then
     ssh "$SERVER" "
         set -euo pipefail
         cd ${REMOTE_DIR}
-        # Refresh the APT-only PostgreSQL layer before provisioning can start it.
+        # Refresh the PostgreSQL security layer before provisioning can start it.
         ${COMPOSE} build postgres
         # Get the app image the provisioning one-shots will run: pull the
         # published tag by default, or build from source on --build.
@@ -509,9 +509,8 @@ ssh "$SERVER" "
     fi
     # The PostgreSQL security layer is built even when the app is pulled.
     ${COMPOSE} build postgres
-    # Build from source on --build; otherwise pull the published tag explicitly
-    # (so a stale locally-built image of the same tag can't shadow the release)
-    # and bring the stack up without building.
+    # Build the app from source on --build; otherwise pull its published tag
+    # explicitly. Compose builds enabled sidecars with pull_policy: build.
     $($DO_BUILD && echo "${COMPOSE} up -d --build" || echo "${COMPOSE} pull precis-mcp && ${COMPOSE} up -d")
     # Reconcile is idempotent realm-state convergence — run it unconditionally on
     # every deploy, not only when compose happens to recreate the one-shot. It is

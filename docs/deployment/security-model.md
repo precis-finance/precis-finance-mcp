@@ -148,6 +148,8 @@ The honest list — each deliberate, each with a posture:
   rate-limit it per IP (5/min); close it entirely if you don't use the
   public connectors —
   [hardening detail](keycloak-brokering.md#the-dcr-and-admin-surfaces).
+  The client-scope policy in Keycloak 26.8.2 keeps `kc-admin-api` out of
+  anonymous registration and registration-token updates.
   **Unresolved consent risk:** the shipped policy removes Consent Required;
   an existing SSO session may authorize a newly registered, untrusted client
   without explicit approval. Provisioning and profile restrictions limit the

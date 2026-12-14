@@ -8,7 +8,7 @@ network-mode reduction of scripts/keycloak/keycloak_apply_realm.sh that makes
 `--import-realm` functional for /mcp: it clears frontendUrl (so KC_HOSTNAME
 governs), sets precis-spa redirect URIs, declares the precis_user_id
 user-profile attribute (Keycloak 26 drops undeclared attributes),
-removes the anonymous-DCR-blocking policies, and maintains the realm-default
+reconciles anonymous DCR policies, and maintains the realm-default
 precis-mcp client scope: the RFC 8707 aud mapper (restamped when
 PRECIS_BASE_URL changes) and the precis_user_id identity mapper for DCR
 clients.
@@ -237,25 +237,7 @@ def main() -> None:
     else:
         print("User profile already declares precis_user_id.", flush=True)
 
-    # 4. Remove anonymous DCR-blocking policies (external MCP hosts self-register).
-    block_pid = {"trusted-hosts", "allowed-client-templates", "consent-required"}
-    block_name = {"Trusted Hosts", "Allowed Client Scopes", "Consent Required"}
-    comps = _admin(
-        "GET",
-        "/components?type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy",
-    )
-    removed = 0
-    for c in comps or []:
-        if c.get("subType") != "anonymous":
-            continue
-        if c.get("providerId") in block_pid or c.get("name") in block_name:
-            _admin("DELETE", f"/components/{c['id']}")
-            print(f"  removed anonymous '{c.get('name', c.get('providerId'))}' policy", flush=True)
-            removed += 1
-    if not removed:
-        print("Anonymous DCR-blocking policies already absent.", flush=True)
-
-    # 5. RFC 8707 audience mapper in a realm-default client scope.
+    # 4. RFC 8707 audience mapper in a realm-default client scope.
     if AUD:
         print(f"Reconciling precis-mcp audience scope (aud={AUD}) ...", flush=True)
         scopes = _admin("GET", "/client-scopes")
@@ -311,7 +293,11 @@ def main() -> None:
 
     # Shared with native/commercial operator tooling; never used by HTTP routes.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from precis_mcp.keycloak_operator import provisioning_secret, reconcile_provisioner
+    from precis_mcp.keycloak_operator import (
+        provisioning_secret, reconcile_anonymous_dcr, reconcile_provisioner,
+    )
+    reconcile_anonymous_dcr(_admin)
+    print("Anonymous DCR policies reconciled.", flush=True)
     reconcile_provisioner(_admin, provisioning_secret())
     print("Realm-local user provisioning policy reconciled.", flush=True)
     print(f"Realm reconciled for {ORIGIN or '(no public origin)'}.", flush=True)

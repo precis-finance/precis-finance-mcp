@@ -70,19 +70,18 @@
 # Précis platform tables (the migration history is split open/ + commercial/).
 
 
-# APT-only patch over the immutable upstream PostgreSQL image. Inline so the
-# downloaded single-file trial needs no checkout (Docker Compose >=2.17).
-# BuildKit caches this layer; no database binaries or libc packages are upgraded.
+# OS security updates over the pinned PostgreSQL minor release. Keep this
+# definition identical to the single-file trial's inline build.
 x-postgres-image: &postgres-image
-  image: precis-mcp-postgres:16-bookworm-apt-2.6.2
+  image: precis-mcp-postgres:16.16-bookworm-security
   pull_policy: build
   build:
     context: .
     dockerfile_inline: |
-      FROM postgres:16-bookworm@sha256:e8a07d2c7579b038938cdba6c539e580e5001caf9ea203d397b5cc83e76bd938
-      RUN apt-get -o Acquire::Retries=0 update \
-          && apt-get -o Acquire::Retries=0 install -y --no-install-recommends \
-             apt=2.6.2 libapt-pkg6.0=2.6.2 \
+      FROM postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+      RUN apt-mark hold postgresql-16 postgresql-client-16 \
+          && apt-get update \
+          && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
           && rm -rf /var/lib/apt/lists/*
 
 name: precis-mcp
@@ -148,7 +147,7 @@ x-precis-env: &precis-env
 # release — bump it with each release, or override to a digest for re-pull
 # immutability matching the upstream-image policy below.
 x-precis-image: &precis-image
-  image: ghcr.io/precis-finance/precis-finance-mcp:${PRECIS_MCP_TAG:-0.4.0}
+  image: ghcr.io/precis-finance/precis-finance-mcp:${PRECIS_MCP_TAG:-0.4.1}
   build:
     context: ..
     dockerfile: Dockerfile
@@ -164,7 +163,7 @@ x-precis-image: &precis-image
 # update the digest here and in docker-compose.local.yml, test, commit.
 services:
   redis:
-    image: valkey/valkey:7.2.15-alpine@sha256:f8c1a646f4b31ae4dc3980ff06723a20b533ea1123b9796d450d78ed53ad6d3e
+    image: valkey/valkey:7.2.17-alpine@sha256:0fb712c464b1bc0182228ea27a0b17e72c6ee858ddf2bdfbc198a603f4782698
     restart: unless-stopped
     # Shared snapshot data is disposable. Keep capacity bounded; no eviction
     # of the accounting indexes independently of their snapshot entries.
@@ -193,7 +192,7 @@ services:
   # Data axis: bundled ClickHouse. Omit the `bundled-clickhouse` profile and
   # point CHHOST/CH* at your own ClickHouse to run external instead.
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3-alpine@sha256:13801d987af5b890e6843d9d72df6ee0ca9c664d56a5d8ccbe6065460f0eb20f
+    image: clickhouse/clickhouse-server:26.3.77.6-alpine@sha256:b2bb44184efbe5ccdbbf829df6d10d0a1c2a82b437da1ead8d54a94faa751c06
     profiles: ["bundled-clickhouse"]
     # Interpolation must allow an absent CH password when this service is
     # inactive. Keep the password mandatory if the CH service actually starts.
@@ -264,7 +263,10 @@ services:
         condition: service_healthy
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
+    image: precis-keycloak:26.8.2-5-guava-33.7.2
+    pull_policy: build
+    build:
+      context: ./keycloak
     profiles: ["bundled-keycloak"]
     restart: unless-stopped
     command: ["start", "--import-realm"]
@@ -309,6 +311,11 @@ services:
     profiles: ["bundled-keycloak"]
     restart: "no"
     command: ["python", "deploy/keycloak/reconcile.py"]
+    # Use the realm code from the same checkout as the Keycloak Dockerfile.
+    # In pull mode the selected application image can predate an IdP update.
+    volumes:
+      - ./keycloak/reconcile.py:/app/deploy/keycloak/reconcile.py:ro
+      - ../precis_mcp/keycloak_operator.py:/app/precis_mcp/keycloak_operator.py:ro
     environment:
       KC_BASE_URL_INTERNAL: http://keycloak:8080/auth
       PRECIS_BASE_URL: ${PRECIS_BASE_URL:?set the public HTTPS origin}
